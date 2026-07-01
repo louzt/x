@@ -91,12 +91,37 @@ func TestHandleSniffedProtocol_UnknownProto(t *testing.T) {
 	conn := newStringConn(nil)
 	ro := &xrecorder.HandlerRecorderObject{}
 
-	handled, err := h.handleSniffedProtocol(context.Background(), conn, ro, nopLog(), "ssh")
+	// "ftp" is not returned by sniffing.Sniff() — it always falls through to
+	// handleRawForwarding via the default case.
+	handled, err := h.handleSniffedProtocol(context.Background(), conn, ro, nopLog(), "ftp")
 	if handled {
 		t.Error("expected handled=false for unknown proto")
 	}
 	if err != nil {
 		t.Errorf("expected nil error, got %v", err)
+	}
+}
+
+func TestHandleSniffedProtocol_SSH(t *testing.T) {
+	h := newInitdHandler(withRouter(&mockRouter{
+		opts: &chain.RouterOptions{},
+		dialFn: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return nil, errors.New("eager dial called in test — SSH banner detection works")
+		},
+	}))
+	conn := newStringConn(nil)
+	ro := &xrecorder.HandlerRecorderObject{}
+
+	// "ssh" now matches sniffing.ProtoSSH after Bug A fix
+	// (sniff.go:38 changed from == "SSH-2" to HasPrefix "SSH-").
+	// handleEagerForward is called which attempts dialTarget.
+	handled, err := h.handleSniffedProtocol(context.Background(), conn, ro, nopLog(), sniffing.ProtoSSH)
+	if !handled {
+		t.Error("expected handled=true for SSH proto")
+	}
+	// err is the mock dial error, which proves handleEagerForward ran
+	if err == nil {
+		t.Error("expected dial error from mock router")
 	}
 }
 

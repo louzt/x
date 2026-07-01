@@ -99,3 +99,73 @@ func (h *forwardHandler) selectTarget(ctx context.Context, proto string) *chain.
 	}
 	return nil
 }
+
+// handleEagerForward dials the upstream target immediately after accepting
+// the local connection, without waiting for any client bytes. This resolves
+// the server-first protocol deadlock (SSH, SMTP, FTP) where the server sends
+// its banner before the client speaks. The remote forward handler is used when
+// gost receives connections from other gost nodes — SSH forwarded through the
+// tunnel still needs eager dial to avoid the same deadlock.
+func (h *forwardHandler) handleEagerForward(ctx context.Context, conn net.Conn, ro *xrecorder.HandlerRecorderObject, log logger.Logger) error {
+	target := h.selectTarget(ctx, "")
+	if target == nil {
+		log.Error(errNodeNotAvailable)
+		return errNodeNotAvailable
+	}
+	addr := target.Addr
+	if opts := target.Options(); opts != nil {
+		if opts.Network != "" {
+			// network is always "tcp" for eager forward
+		}
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr += ":0"
+	}
+
+	ro.Network = "tcp"
+	ro.Host = addr
+
+	log = log.WithFields(map[string]any{
+		"node":    target.Name,
+		"dst":     addr,
+		"network": "tcp",
+	})
+
+	log.Debugf("%s >> %s", conn.RemoteAddr(), addr)
+
+	var buf bytes.Buffer
+	cc, err := h.options.Router.Dial(ictx.ContextWithBuffer(ctx, &buf), "tcp", addr)
+	ro.Route = buf.String()
+	if err != nil {
+		log.Error(err)
+		if marker := target.Marker(); marker != nil {
+			marker.Mark()
+		}
+		return err
+	}
+	if marker := target.Marker(); marker != nil {
+		marker.Reset()
+	}
+	defer cc.Close()
+
+	cc = proxyproto.WrapClientConn(
+		h.md.proxyProtocol,
+		xctx.SrcAddrFromContext(ctx),
+		xctx.DstAddrFromContext(ctx),
+		cc)
+
+	log = log.WithFields(map[string]any{"src": cc.LocalAddr().String(), "dst": cc.RemoteAddr().String()})
+	ro.SrcAddr = cc.LocalAddr().String()
+	ro.DstAddr = cc.RemoteAddr().String()
+
+	t := time.Now()
+	log.Infof("%s <-> %s [eager]", conn.RemoteAddr(), target.Addr)
+	if err := xnet.Pipe(ctx, conn, cc, xnet.WithReadTimeout(h.md.idleTimeout)); err != nil {
+		log.Debugf("pipe: %v", err)
+	}
+	log.WithFields(map[string]any{
+		"duration": time.Since(t),
+	}).Infof("%s >-< %s [eager]", conn.RemoteAddr(), target.Addr)
+
+	return nil
+}
