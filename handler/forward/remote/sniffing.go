@@ -72,31 +72,38 @@ func (h *forwardHandler) sniffingDial(ctx context.Context, network, address stri
 // handled and (false, nil) when the caller should fall through to raw forwarding.
 func (h *forwardHandler) handleSniffedProtocol(ctx context.Context, conn net.Conn, ro *xrecorder.HandlerRecorderObject, log logger.Logger, proto string) (handled bool, err error) {
 	switch proto {
-	case sniffing.ProtoHTTP, sniffing.ProtoTLS:
-		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-			return h.sniffingDial(ctx, network, address, ro)
-		}
-		sniffer := h.sniffer.Build()
-		if proto == sniffing.ProtoHTTP {
-			return true, sniffer.HandleHTTP(ctx, conn,
+		case sniffing.ProtoHTTP, sniffing.ProtoTLS:
+			dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+				return h.sniffingDial(ctx, network, address, ro)
+			}
+			sniffer := h.sniffer.Build()
+			if proto == sniffing.ProtoHTTP {
+				return true, sniffer.HandleHTTP(ctx, conn,
+					forwarder.WithService(h.options.Service),
+					forwarder.WithDial(dial),
+					forwarder.WithHop(h.getHop()),
+					forwarder.WithBypass(h.options.Bypass),
+					forwarder.WithHTTPKeepalive(h.md.httpKeepalive),
+					forwarder.WithRecorderObject(ro),
+					forwarder.WithLog(log),
+				)
+			}
+			return true, sniffer.HandleTLS(ctx, conn,
 				forwarder.WithService(h.options.Service),
 				forwarder.WithDial(dial),
 				forwarder.WithHop(h.getHop()),
 				forwarder.WithBypass(h.options.Bypass),
-				forwarder.WithHTTPKeepalive(h.md.httpKeepalive),
 				forwarder.WithRecorderObject(ro),
 				forwarder.WithLog(log),
 			)
+		case sniffing.ProtoSSH:
+			// SSH is a server-first protocol (RFC 4253 §4.2): the server sends its
+			// banner "SSH-protoversion-softwareversion" before the client speaks.
+			// Using eager forwarding avoids the deadlock where the sniffing phase
+			// consumes the banner bytes while the lazy upstream dial waits for client
+			// bytes that will never arrive before the server times out.
+			return true, h.handleEagerForward(ctx, conn, ro, log)
+		default:
+			return false, nil
 		}
-		return true, sniffer.HandleTLS(ctx, conn,
-			forwarder.WithService(h.options.Service),
-			forwarder.WithDial(dial),
-			forwarder.WithHop(h.getHop()),
-			forwarder.WithBypass(h.options.Bypass),
-			forwarder.WithRecorderObject(ro),
-			forwarder.WithLog(log),
-		)
-	default:
-		return false, nil
-	}
 }

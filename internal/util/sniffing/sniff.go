@@ -35,7 +35,9 @@ func Sniff(ctx context.Context, r *bufio.Reader) (proto string, err error) {
 		return ProtoHTTP, nil
 	}
 
-	if string(hdr) == "SSH-2" {
+	// SSH banner is RFC 4253 §4.2: "SSH-protoversion-softwareversion CR LF"
+	// e.g. "SSH-2.0-OpenSSH_9.6p1". Only matching the "SSH-" prefix is correct.
+	if strings.HasPrefix(string(hdr), "SSH-") {
 		return ProtoSSH, nil
 	}
 

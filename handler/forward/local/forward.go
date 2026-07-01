@@ -118,6 +118,37 @@ func (h *forwardHandler) handleRawForwarding(ctx context.Context, conn net.Conn,
 	return nil
 }
 
+// handleEagerForward dials the upstream target immediately after accepting
+// the local connection, without waiting for any client bytes. This resolves
+// the server-first protocol deadlock (SSH, SMTP, FTP) where the server sends
+// its banner before the client speaks — the lazy-matching path would consume
+// the banner bytes during sniffing and then block waiting for upstream bytes
+// that never arrive while the SSH server blocks waiting for the client's
+// version string.
+//
+// Unlike handleRawForwarding (lazy, waits for bytes), this function opens
+// the upstream connection first so the server banner reaches the client and
+// the subsequent client version string reaches the server without either
+// side blocking on the other.
+func (h *forwardHandler) handleEagerForward(ctx context.Context, conn net.Conn, ro *xrecorder.HandlerRecorderObject, log logger.Logger) error {
+	dr, err := h.dialTarget(ctx, conn, ro, log, "tcp", "")
+	if err != nil {
+		return err
+	}
+	defer dr.cc.Close()
+
+	t := time.Now()
+	log.Infof("%s <-> %s [eager]", conn.RemoteAddr(), dr.target.Addr)
+	if err := xnet.Pipe(ctx, conn, dr.cc, xnet.WithReadTimeout(h.md.idleTimeout)); err != nil {
+		log.Debugf("pipe: %v", err)
+	}
+	log.WithFields(map[string]any{
+		"duration": time.Since(t),
+	}).Infof("%s >-< %s [eager]", conn.RemoteAddr(), dr.target.Addr)
+
+	return nil
+}
+
 // handleRawDatagram forwards a single UDP datagram to the selected node and
 // writes the response back. Unlike handleRawForwarding (which uses xnet.Pipe
 // for bidirectional stream copy), this performs a single request-response
